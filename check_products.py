@@ -7,6 +7,7 @@ products.txt enthält den rohen Widget-HTML-Dump von Amsterdam Seed Center.
 Format: <div class="widget-product">...</div> pro Produkt.
 """
 import re
+from urllib.parse import urlparse
 import requests
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
@@ -21,6 +22,17 @@ HEADERS = {
 }
 
 
+def is_homepage_redirect(final_url):
+    """True wenn die Ziel-URL auf die ASC-Startseite (/, /en, /en/, /de, /de/) zeigt."""
+    parsed = urlparse(final_url)
+    host = (parsed.hostname or "").lower()
+    path = parsed.path.rstrip("/").lower()
+    if host == "amsterdamseedcenter.com" or host.endswith(".amsterdamseedcenter.com"):
+        if path in ("", "/en", "/de", "/nl", "/es", "/fr"):
+            return True
+    return False
+
+
 def check_url(url):
     """Returns (url, is_available, reason)."""
     try:
@@ -32,7 +44,7 @@ def check_url(url):
         text_lower = r.text.lower()
 
         # Produkt-Seite leitet auf Homepage weiter = Produkt weg
-        if "/catalog/product" not in r.url and "amsterdamseedcenter.com/en/" == r.url.rstrip("/") + "/":
+        if "/catalog/product" not in r.url and is_homepage_redirect(r.url):
             return (url, False, "redirected to homepage")
 
         if "whoops, our bad" in text_lower or "page not found" in text_lower:
@@ -53,22 +65,13 @@ def check_url(url):
 def extract_products(html):
     """
     Zerlegt den Widget-HTML in einzelne Produkt-Blöcke.
-    Returns: Liste von (block_text, url) Tuples.
+    Returns: (header, Liste von (block_text, url) Tuples).
     """
-    # Teile am <div class="widget-product" — jeder nachfolgende Teil ist ein Produkt
     parts = html.split('<div class="widget-product"')
     products = []
-
-    # parts[0] ist der Header (vor dem ersten widget-product), den behalten wir
     header = parts[0]
 
     for part in parts[1:]:
-        # Rekonstruiere vollständigen Block
-        block = '<div class="widget-product"' + part
-        # Den Block schneiden wir beim nächsten </div></div> ab (Ende eines Produkts)
-        # Einfacher Weg: Wir halten das ganze "part" (wird beim Zusammensetzen wieder als Trenner benutzt)
-
-        # Extrahiere URL
         url_match = re.search(r'href="([^"]+)"', part)
         if url_match:
             products.append((part, url_match.group(1)))
@@ -83,8 +86,6 @@ def main():
         html = f.read()
 
     header, products = extract_products(html)
-
-    # Filter: nur Produkte mit URL checken (Header/Promo-Items ohne URL bleiben erhalten)
     checkable = [(i, part, url) for i, (part, url) in enumerate(products) if url]
 
     print(f"Gefunden: {len(products)} Produkt-Blöcke, {len(checkable)} mit URL zu prüfen")
@@ -118,7 +119,6 @@ def main():
         print("✓ Alle Produkte OK, keine Änderungen nötig")
         return
 
-    # Baue neues HTML: behalte header + alle nicht-toten Produkte
     new_parts = [header]
     kept = 0
     for i, (part, _) in enumerate(products):
